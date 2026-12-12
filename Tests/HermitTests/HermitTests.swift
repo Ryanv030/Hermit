@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import Hermit
 
-private func scratch() throws -> URL {
+func scratch() throws -> URL {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent("hermit-tests-\(UUID())")
     try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])
@@ -43,7 +43,7 @@ func connectionFailureIsNotProof(_ message: String) {
 
 @Test func realSandboxDeniesOutboundTCP() async {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("models \"demo\"")
-    let result = await Sandbox.leakTest(modelFolder: dir)
+    let result = await Sandbox.leakTest(modelFiles: [dir.appendingPathComponent("demo.gguf")])
     #expect(result == .denied)
 }
 
@@ -84,7 +84,7 @@ func connectionFailureIsNotProof(_ message: String) {
 }
 
 // Only the fake executable sees these commands. No login, Serve configuration or Keychain.
-private func fakeCLI(_ dir: URL, status: String) throws -> String {
+func fakeCLI(_ dir: URL, status: String, expected: Int = 8484) throws -> String {
     let script = dir.appendingPathComponent("fake-tailscale")
     let body = """
     #!/bin/sh
@@ -95,11 +95,11 @@ private func fakeCLI(_ dir: URL, status: String) throws -> String {
         "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"demo.example.","Online":true}}' ;;
         "serve status --json")
             if test -f active; then
-                echo '{"Foreground":{"sample":{"TCP":{"8484":{"TCPForward":"127.0.0.1:5001"}}}}}'
+                echo '{"Foreground":{"sample":{"TCP":{"\(expected)":{"TCPForward":"127.0.0.1:5001"}}}}}'
             else
                 echo '\(status)'
             fi ;;
-        "serve --tcp 8484 tcp://127.0.0.1:5001")
+        "serve --tcp \(expected) tcp://127.0.0.1:5001")
             trap 'echo closed > ended; exit 0' TERM
             touch active
             while true; do sleep 0.1; done ;;
@@ -141,7 +141,7 @@ private func fakeCLI(_ dir: URL, status: String) throws -> String {
             Issue.record("Port should have been refused")
         } catch TailscaleShare.ShareError.status {
             #expect(initial == "invalid")
-        } catch TailscaleShare.ShareError.portTaken(let port) {
+        } catch TailscaleShare.ShareError.portTaken(let port, _) {
             #expect(initial != "invalid" && port == 8484)
         }
         let calls = try String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8)

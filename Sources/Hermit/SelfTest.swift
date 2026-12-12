@@ -153,7 +153,7 @@ enum SelfTest {
         }
 
         // 7. Leak test
-        let leak = await Sandbox.leakTest(modelFolder: model.folder)
+        let leak = await Sandbox.leakTest(modelFiles: model.readableFiles)
         check(leak == .denied, leak.detail)
 
         // 8. Stop

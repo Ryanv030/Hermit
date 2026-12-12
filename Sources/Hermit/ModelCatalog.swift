@@ -1,71 +1,136 @@
 import Foundation
 
-/// Finds GGUF models on disk, anywhere under ~/Models.
+struct ModelLocation: Identifiable, Codable, Equatable, Sendable {
+    let path: String
+    let isFolder: Bool
+
+    var id: String { path }
+    var url: URL { URL(fileURLWithPath: path, isDirectory: isFolder) }
+
+    static let standard = ModelLocation(path: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Models").path, isFolder: true)
+
+    /// Selecting one file does not add other models from the same folder.
+    static func from(_ url: URL) -> Self? {
+        guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost" else { return nil }
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        guard let info = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isPackageKey]) else { return nil }
+        if info.isDirectory == true {
+            guard info.isPackage != true, resolved.path != "/" else { return nil }
+            return Self(path: resolved.path, isFolder: true)
+        }
+        guard info.isRegularFile == true, ModelCatalog.isModel(resolved) else { return nil }
+        return Self(path: ModelCatalog.firstPart(resolved).path, isFolder: false)
+    }
+}
+
 enum ModelCatalog {
-    static var searchRoots: [URL] {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return [home.appendingPathComponent("Models")]
+    static var searchRoots: [URL] { [ModelLocation.standard.url] }
+
+    struct Result: Sendable {
+        var entries: [ModelEntry] = []
+        var unavailable: Set<String> = []
+        var duplicateNames: Set<String> = []
+    }
+
+    static func isModel(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "gguf" && !url.lastPathComponent.lowercased().contains("mmproj")
+    }
+
+    private static let splitPattern = #"-\d{5}-of-\d{5}$"#
+
+    static func firstPart(_ url: URL) -> URL {
+        let name = url.deletingPathExtension().lastPathComponent
+        guard let split = name.range(of: splitPattern, options: .regularExpression) else { return url }
+        let first = String(name[..<split.lowerBound]) + "-00001-of-" + name.suffix(5)
+        return url.deletingLastPathComponent().appendingPathComponent(first + "." + url.pathExtension)
     }
 
     static func scan(roots: [URL] = searchRoots) -> [ModelEntry] {
-        var entries: [ModelEntry] = []
+        discover(roots.compactMap(ModelLocation.from)).entries
+    }
+
+    /// Enumerate only the chosen folders. Pair a projector only when the folder has one
+    /// unambiguous candidate. A direct file selection never searches unrelated downloads.
+    static func discover(_ locations: [ModelLocation]) -> Result {
         let fm = FileManager.default
-        var contents: [URL: [URL]] = [:]
-        for root in roots where fm.fileExists(atPath: root.path) {
-            guard let walker = fm.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
+        var result = Result()
+        var models = Set<URL>()
+        var projectors: [URL: [URL]] = [:]
+        var visited = Set<URL>()
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        for location in locations.sorted(by: { $0.path.count < $1.path.count }) {
+            if Task.isCancelled { return Result() }
+            let root = location.url
+            guard fm.isReadableFile(atPath: root.path),
+                  (try? root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == location.isFolder else {
+                result.unavailable.insert(location.path)
+                continue
+            }
+            if !location.isFolder {
+                models.insert(root.standardizedFileURL)
+                continue
+            }
+            let directory = root.resolvingSymlinksInPath()
+            guard visited.insert(directory.standardizedFileURL).inserted else { continue }
+            guard let walker = fm.enumerator(at: directory, includingPropertiesForKeys: Array(keys),
+                                             options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
+                result.unavailable.insert(location.path)
+                continue
+            }
             for case let url as URL in walker {
-                let file = url.lastPathComponent
-                guard file.lowercased().hasSuffix(".gguf") else { continue }
-                if file.lowercased().contains("mmproj") { continue }
-                // Split models: only the first shard is loadable.
-                if let shard = file.range(of: #"-(\d{5})-of-(\d{5})\.gguf$"#, options: .regularExpression) {
-                    if !file[shard].hasPrefix("-00001-") { continue }
+                if Task.isCancelled { return Result() }
+                guard let info = try? url.resourceValues(forKeys: keys), info.isSymbolicLink != true else { continue }
+                if info.isDirectory == true {
+                    if !visited.insert(url.standardizedFileURL).inserted { walker.skipDescendants() }
+                } else if info.isRegularFile == true, url.pathExtension.lowercased() == "gguf" {
+                    if isModel(url) {
+                        if firstPart(url).lastPathComponent == url.lastPathComponent { models.insert(url.standardizedFileURL) }
+                    } else {
+                        projectors[url.standardizedFileURL.deletingLastPathComponent(), default: []].append(url.standardizedFileURL)
+                    }
                 }
-                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                let folder = url.deletingLastPathComponent()
-                if contents[folder] == nil {
-                    contents[folder] = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey],
-                                                                   options: [.skipsHiddenFiles])) ?? []
-                }
-                if let entry = makeEntry(url, siblings: contents[folder] ?? []) { entries.append(entry) }
             }
         }
-        return entries.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        var names = Set<String>()
+        for url in models {
+            if Task.isCancelled { return Result() }
+            let companions = projectors[url.deletingLastPathComponent()] ?? []
+            if let entry = makeEntry(url, projector: companions.count == 1 ? companions.first : nil) {
+                if !names.insert(entry.name).inserted { result.duplicateNames.insert(entry.name) }
+                result.entries.append(entry)
+            } else {
+                result.unavailable.insert(url.path)
+            }
+        }
+        result.entries.sort {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+        return result
     }
 
-    private static func makeEntry(_ url: URL, siblings: [URL]) -> ModelEntry? {
+    private static func makeEntry(_ url: URL, projector: URL?) -> ModelEntry? {
         let folder = url.deletingLastPathComponent()
-        let file = url.lastPathComponent
-        var name = (file as NSString).deletingPathExtension
-        var size: Int64 = 0
-
-        if let shard = name.range(of: #"-00001-of-\d{5}$"#, options: .regularExpression) {
-            let stem = String(name[..<shard.lowerBound])
-            name = stem
-            guard let count = Int(file.dropLast(5).suffix(5)), count > 0, count <= siblings.count else { return nil }
-            let names = Set(siblings.map(\.lastPathComponent))
-            for index in 1...count {
-                let part = stem + String(format: "-%05d-of-%05d.gguf", index, count)
-                guard names.contains(part) else { return nil }
-                size += fileSize(folder.appendingPathComponent(part))
-            }
-        } else {
-            size = fileSize(url)
+        var name = url.deletingPathExtension().lastPathComponent
+        var parts = [URL]()
+        var count = 1
+        if let shard = name.range(of: splitPattern, options: .regularExpression) {
+            guard let total = Int(name.suffix(5)), total > 0 else { return nil }
+            count = total
+            name = String(name[..<shard.lowerBound])
         }
-
-        let mmproj = siblings
-            .filter { $0.lastPathComponent.lowercased().contains("mmproj") && $0.pathExtension == "gguf" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            .first
-
-        return ModelEntry(path: url, name: name, folder: folder, mmproj: mmproj, sizeBytes: size)
-    }
-
-    private static func fileSize(_ url: URL) -> Int64 {
-        Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        var size: Int64 = 0
+        for i in 1...count {
+            if Task.isCancelled { return nil }
+            let part = i == 1 ? url : folder.appendingPathComponent(
+                name + String(format: "-%05d-of-%05d.", i, count) + url.pathExtension)
+            guard let info = try? part.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]),
+                  info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize, bytes > 0 else { return nil }
+            size += Int64(bytes)
+            parts.append(part)
+        }
+        return ModelEntry(path: url, name: name, folder: folder, mmproj: projector, sizeBytes: size, parts: parts)
     }
 }

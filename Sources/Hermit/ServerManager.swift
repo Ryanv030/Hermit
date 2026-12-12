@@ -78,7 +78,7 @@ final class ServerManager {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
 
             let profileFile = dir.appendingPathComponent("profile.sb")
-            try Sandbox.profile(modelFolder: model.folder).write(to: profileFile, atomically: true, encoding: .utf8)
+            try Sandbox.profile(modelFiles: model.readableFiles).write(to: profileFile, atomically: true, encoding: .utf8)
 
             let watchdog = dir.appendingPathComponent("watchdog.sh")
             try Self.watchdogScript.write(to: watchdog, atomically: true, encoding: .utf8)

@@ -31,6 +31,17 @@ struct TailscaleSettings: View {
                 modelStatus
                 if state.shareEnabled && connection?.ready == true && state.server.status == .ready {
                     switch state.shareStatus {
+                    case .conflict(let alternative):
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Port \(String(state.sharePort)) is in use", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                            Text("Switch to \(String(alternative))? You’ll need to copy the new Base URL to your other devices.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Button("Use \(String(alternative))") { state.setSharePort(alternative) }
+                                Button("Retry \(String(state.sharePort))") { state.retrySharing() }
+                            }
+                        }
                     case .failed(let reason):
                         HStack {
                             Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -195,6 +206,7 @@ private struct SharingOptions: View {
     @Environment(AppState.self) private var state
     @State private var portText = ""
     @State private var confirmChange = false
+    @State private var confirmPort = false
     @State private var keyError = false
 
     var body: some View {
@@ -210,7 +222,9 @@ private struct SharingOptions: View {
             if validPort == nil {
                 Text("Enter a port from 1 to 65535.").foregroundStyle(.orange)
             } else {
-                Text("Keep 8484 unless it’s in use. After changing it, copy the new Base URL to your other devices.")
+                Text(state.portPreference == .automatic
+                     ? "Hermit starts at 8484 and remembers the first available port. Apply a different port to choose it yourself."
+                     : "This port is saved. Changing it requires a new Base URL on your other devices.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if case .on = state.shareStatus {
@@ -226,7 +240,15 @@ private struct SharingOptions: View {
                 if keyError { Text("Keychain could not replace the key. The current key still works.").foregroundStyle(.orange) }
             }
         }
-        .onAppear { portText = String(state.sharePort) }
+        .onChange(of: state.sharePort, initial: true) { _, port in portText = String(port) }
+        .confirmationDialog("Change the sharing port?", isPresented: $confirmPort) {
+            Button("Use \(portText)") {
+                if let validPort { state.setSharePort(validPort) }
+            }
+            Button("Cancel", role: .cancel) { portText = String(state.sharePort) }
+        } message: {
+            Text("This changes the Base URL. Update it on each connected device.")
+        }
     }
 
     private var validPort: Int? {
@@ -235,8 +257,11 @@ private struct SharingOptions: View {
     }
 
     private func applyPort() {
-        guard let validPort else { return }
-        state.setSharePort(validPort)
-        portText = String(state.sharePort)
+        guard let validPort, validPort != state.sharePort else { return }
+        if state.portPreference == .automatic {
+            state.setSharePort(validPort)
+        } else {
+            confirmPort = true
+        }
     }
 }

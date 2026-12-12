@@ -49,6 +49,9 @@ struct PrivacyPanel: View {
                         .font(.callout).foregroundStyle(.orange)
                     Text("Requests from other devices show up above as local connections, because Tailscale relays them through this Mac.")
                         .font(.caption).foregroundStyle(.secondary)
+                case .conflict:
+                    Label("Port \(String(state.sharePort)) is busy. Review the alternative in Tailscale Settings.", systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange)
                 case .failed(let why):
                     Label(why, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red)
                 }
@@ -96,11 +99,11 @@ struct PrivacyPanel: View {
     }
 
     private func runLeakTest() {
-        guard let folder = state.selectedModel?.folder else { return }
+        guard let model = state.selectedModel else { return }
         leakResult = nil
         testing = true
         Task {
-            leakResult = await Sandbox.leakTest(modelFolder: folder)
+            leakResult = await Sandbox.leakTest(modelFiles: model.readableFiles)
             testing = false
         }
     }
@@ -115,6 +118,9 @@ struct SettingsView: View {
             ModelSettings()
                 .tabItem { Label("Model", systemImage: "slider.horizontal.3") }
                 .tag(AppState.SettingsPage.model)
+            LibrarySettings()
+                .tabItem { Label("Library", systemImage: "folder") }
+                .tag(AppState.SettingsPage.library)
             TailscaleSettings()
                 .tabItem { Label("Tailscale", systemImage: "point.3.connected.trianglepath.dotted") }
                 .tag(AppState.SettingsPage.tailscale)
@@ -122,7 +128,7 @@ struct SettingsView: View {
                 .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
                 .tag(AppState.SettingsPage.updates)
         }
-        .frame(width: 550, height: state.settingsPage == .tailscale ? 620 : 300)
+        .frame(width: 550, height: state.settingsPage == .tailscale ? 620 : (state.settingsPage == .library ? 420 : 300))
     }
 }
 

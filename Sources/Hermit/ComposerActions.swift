@@ -167,7 +167,7 @@ struct ComposerActions: View {
                 Button {
                     if model != state.selectedModel || !state.server.isActive { state.selectModel(model) }
                 } label: {
-                    let name = "\(model.name) · \(model.sizeLabel)" + (model.mmproj == nil ? "" : " · Vision")
+                    let name = modelLabel(model)
                     if model == state.selectedModel {
                         Label(name, systemImage: "checkmark")
                     } else {
@@ -177,6 +177,9 @@ struct ComposerActions: View {
             }
             .disabled(state.activity != nil)
             Divider()
+            Button("Add Model…") { state.library.choose(folders: false) }
+            Button("Add Folder…") { state.library.choose(folders: true) }
+            LibrarySettingsButton(state: state)
             Button("Rescan Models") { state.refreshModels() }
                 .disabled(state.activity != nil)
         } label: {
@@ -194,6 +197,12 @@ struct ComposerActions: View {
         .background(Capsule().fill(Color.primary.opacity(0.06)))
         .accessibilityLabel("\(modelName), \(modelStatus)")
         .help(modelHelp)
+    }
+
+    private func modelLabel(_ model: ModelEntry) -> String {
+        let duplicate = state.library.catalog.duplicateNames.contains(model.name)
+        let folder = duplicate ? " · " + (model.folder.path as NSString).abbreviatingWithTildeInPath : ""
+        return "\(model.name) · \(model.sizeLabel)" + (model.mmproj == nil ? "" : " · Vision") + folder
     }
 
     private func abbreviated(_ text: String, limit: Int) -> String {

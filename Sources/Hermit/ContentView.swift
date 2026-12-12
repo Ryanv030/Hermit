@@ -49,7 +49,9 @@ struct ContentView: View {
                 }
             }
         } detail: {
-            if state.conversations.isEmpty && (!state.hasServer || state.models.isEmpty) {
+            if state.conversations.isEmpty && state.initialScan && state.library.scanning {
+                ProgressView("Looking for models…")
+            } else if state.conversations.isEmpty && (!state.hasServer || state.models.isEmpty) && !state.server.isActive {
                 SetupView()
             } else if state.selectedIndex != nil {
                 ChatView()
@@ -64,6 +66,13 @@ struct ContentView: View {
                 }
                 .help("Sandbox rules and live network connections (⌥⌘I)")
             }
+        }
+        .modelDropZone()
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            state.library.start()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            state.library.start()
         }
         .inspector(isPresented: $state.showPrivacy) {
             PrivacyPanel()
@@ -163,7 +172,7 @@ private struct SidebarSettings: View {
                         case .off: Text("Off").foregroundStyle(.secondary)
                         case .waiting: Text("Waiting").foregroundStyle(.secondary)
                         case .on: Text("Sharing").foregroundStyle(.teal)
-                        case .failed: Label("Check", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                        case .failed, .conflict: Label("Check", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                         }
                     }
                     .font(.callout)
@@ -251,22 +260,27 @@ struct SetupView: View {
                         }
                         Divider()
                         step("Add a GGUF model", ready: !state.models.isEmpty) {
-                            Text("Put a model in ~/Models. Keep each model and its optional vision files in a separate folder.")
+                            Text("Drop a GGUF file or folder here. Hermit uses files in place and also watches ~/Models.")
+                                .fixedSize(horizontal: false, vertical: true)
                             HStack {
-                                Button("Open Models Folder") { openFolder() }
-                                Link("Get Qwen3 0.6B (640 MB) ↗", destination: URL(string: "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/blob/main/Qwen3-0.6B-Q8_0.gguf")!)
+                                Button("Add Model…") { state.library.choose(folders: false) }
+                                    .buttonStyle(.borderedProminent)
+                                Button("Add Folder…") { state.library.choose(folders: true) }
+                                Button("Open ~/Models") { openFolder() }
                             }
+                            Link("Get Qwen3 0.6B (640 MB) ↗", destination: URL(string: "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/blob/main/Qwen3-0.6B-Q8_0.gguf")!)
                         }
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 HStack {
-                    Button("Check Setup") { state.refreshModels(); checked = true }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                    Button(state.library.scanning ? "Checking…" : "Check Setup") { state.refreshModels(); checked = true }
+                        .disabled(state.library.scanning)
+                        .controlSize(.large)
                         .keyboardShortcut(.defaultAction)
-                    if checked {
-                        Text(state.hasServer ? "No complete model found in ~/Models." : "llama-server is still missing.")
+                    if checked && !state.library.scanning {
+                        Text(state.hasServer ? "No complete model found. Check the folder and all numbered parts." : "llama-server is still missing.")
                             .foregroundStyle(.secondary).font(.callout)
                     }
                 }

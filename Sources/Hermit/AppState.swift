@@ -7,10 +7,11 @@ import Observation
 final class AppState {
     var conversations: [Conversation] = []
     var selectedID: UUID?
-    var models: [ModelEntry] = []
-    var selectedModelPath: String? {
-        didSet { UserDefaults.standard.set(selectedModelPath, forKey: "selectedModelPath") }
-    }
+    let library = ModelLibrary()
+    var models: [ModelEntry] { library.catalog.entries }
+    var selectedModelPath: String?
+    private(set) var initialScan = true
+
     enum Activity: Equatable {
         case reply(UUID)
         case compact(UUID)
@@ -33,20 +34,22 @@ final class AppState {
     var storeError: String?
     var showPrivacy = false
 
-    enum SettingsPage { case model, tailscale, updates }
+    enum SettingsPage { case model, library, tailscale, updates }
     var settingsPage = SettingsPage.model
 
     enum ShareStatus: Equatable {
         case off
         case waiting
         case on(String)
+        case conflict(suggestion: Int)
         case failed(String)
     }
     var shareStatus: ShareStatus = .off
     var shareEnabled = UserDefaults.standard.bool(forKey: "tailscaleShare") {
         didSet { UserDefaults.standard.set(shareEnabled, forKey: "tailscaleShare") }
     }
-    private(set) var sharePort = UserDefaults.standard.object(forKey: "tailscaleSharePort") as? Int ?? TailscaleShare.defaultPort
+    private(set) var portPreference = TailscaleShare.PortPreference.load()
+    var sharePort: Int { portPreference.port }
     private let sharing = TailscaleShare.Session()
     private var shareTask: Task<Void, Never>?
     private var remoteKeyLoaded = false
@@ -65,8 +68,7 @@ final class AppState {
         } catch {
             storeError = error.localizedDescription
         }
-        models = ModelCatalog.scan()
-        selectedModelPath = Self.pickModel(saved: UserDefaults.standard.string(forKey: "selectedModelPath"), in: models)
+        selectedModelPath = UserDefaults.standard.string(forKey: "selectedModelPath")
         selectedID = conversations.first?.id
 
         let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -86,14 +88,14 @@ final class AppState {
         server.onStatusChange = { [weak self] status in self?.applyShare(status) }
 
         if shareEnabled { shareStatus = .waiting }
-        if storeError == nil, hasServer, selectedModel != nil, UserDefaults.standard.object(forKey: "autoStart") as? Bool ?? true {
-            startModel()
-        }
+        library.onUpdate = { [weak self] in self?.catalogUpdated() }
+        library.start()
     }
 
     // MARK: Tailscale sharing
 
     func setShareEnabled(_ on: Bool) {
+        if on { portPreference.save() }
         shareEnabled = on
         if server.isActive {
             // Reload the accepted keys in both directions, including when turning sharing off.
@@ -105,8 +107,8 @@ final class AppState {
 
     func setSharePort(_ port: Int) {
         guard (1...65535).contains(port), port != sharePort else { return }
-        sharePort = port
-        UserDefaults.standard.set(port, forKey: "tailscaleSharePort")
+        portPreference = .fixed(port)
+        portPreference.save()
         if shareEnabled { applyShare(server.status) }
     }
 
@@ -129,11 +131,16 @@ final class AppState {
             shareStatus = .failed(TailscaleShare.ShareError.key.localizedDescription)
             return
         }
-        let port = sharePort, local = server.port
+        let preference = portPreference, local = server.port
         shareTask = Task {
             do {
-                let address = try await sharing.start(port: port, localPort: local)
-                if !Task.isCancelled { shareStatus = .on(address) }
+                let endpoint = try await sharing.start(preference: preference, localPort: local)
+                try Task.checkCancellation()
+                portPreference = .fixed(endpoint.port)
+                portPreference.save()
+                shareStatus = .on(endpoint.address)
+            } catch TailscaleShare.ShareError.portTaken(_, let suggestion?) {
+                if !Task.isCancelled { shareStatus = .conflict(suggestion: suggestion) }
             } catch {
                 if !Task.isCancelled { shareStatus = .failed(error.localizedDescription) }
             }
@@ -141,7 +148,8 @@ final class AppState {
     }
 
     var selectedModel: ModelEntry? {
-        models.first { $0.path.path == selectedModelPath }
+        if server.isActive, let running = server.model, running.id == selectedModelPath { return running }
+        return models.first { $0.id == selectedModelPath }
     }
 
     /// The saved model if it is still there. If its file moved, the same file name in its new place.
@@ -169,17 +177,31 @@ final class AppState {
 
     func refreshModels() {
         hasServer = ServerManager.llamaServerPath() != nil
-        models = ModelCatalog.scan()
-        selectedModelPath = Self.pickModel(saved: selectedModelPath, in: models)
-        if server.isActive, server.model?.path != selectedModel?.path { stopModel() }
-        if hasServer, selectedModel != nil, !server.isActive { startModel() }
+        library.rescan()
+    }
+
+    private func catalogUpdated() {
+        hasServer = ServerManager.llamaServerPath() != nil
+        let startup = initialScan
+        initialScan = false
+        // Discovery should never stop a running reply or silently share a different model.
+        guard !server.isActive else { return }
+        let saved = UserDefaults.standard.string(forKey: "selectedModelPath")
+        if selectedModel == nil || (saved != selectedModelPath && models.contains(where: { $0.id == saved })) {
+            selectedModelPath = Self.pickModel(saved: saved, in: models)
+        }
+        guard startup, storeError == nil, hasServer, selectedModel != nil,
+              saved == selectedModelPath || (saved == nil && !shareEnabled),
+              UserDefaults.standard.object(forKey: "autoStart") as? Bool ?? true else { return }
+        startModel()
     }
 
     func startModel() {
         guard let model = selectedModel else {
-            errorMessage = "No model found in ~/Models."
+            errorMessage = "Choose Add Model or Add Folder from the Model menu."
             return
         }
+        UserDefaults.standard.set(model.id, forKey: "selectedModelPath")
         stopGenerating()
         let extra = shareEnabled ? [TailscaleShare.remoteKey()].compactMap { $0 } : []
         remoteKeyLoaded = !extra.isEmpty
@@ -193,6 +215,7 @@ final class AppState {
 
     /// On quit: stop the model and take Hermit's port off the tailnet before exiting.
     func shutdown() {
+        library.stop()
         stopModel()
         shareTask?.cancel()
         sharing.stop()

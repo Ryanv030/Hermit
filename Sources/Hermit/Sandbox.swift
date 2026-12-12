@@ -4,9 +4,11 @@ import Foundation
 enum Sandbox {
     static let sandboxExec = "/usr/bin/sandbox-exec"
 
-    static func profile(modelFolder: URL) -> String {
+    static func profile(modelFiles: [URL]) -> String {
         let home = quote(FileManager.default.homeDirectoryForCurrentUser.path)
-        let models = quote(modelFolder.path)
+        let models = modelFiles.map { file in
+            "(allow file-read-data (literal \(quote(file.resolvingSymlinksInPath().path))))"
+        }.joined(separator: "\n")
         return """
         (version 1)
         (allow default)
@@ -24,10 +26,10 @@ enum Sandbox {
             (global-name "com.apple.dnssd.service")
             (global-name "com.apple.mDNSResponder"))
 
-        ; Files: the home folder is off limits except the model's own folder, read only.
-        (deny file-read-data (subpath \(home)))
-        (allow file-read-data (subpath \(models)))
-        (deny file-write* (subpath \(home)))
+        ; Do not grant the server an entire Downloads folder or external drive.
+        (deny file-read-data (subpath \(home)) (subpath "/Volumes"))
+        \(models)
+        (deny file-write* (subpath \(home)) (subpath "/Volumes"))
         """
     }
 
@@ -40,7 +42,7 @@ enum Sandbox {
     static let plainRules = [
         "Listen on loopback for local clients",
         "Deny outbound IP connections and restrict DNS",
-        "Allow reads in the model folder, restrict other home folder data",
+        "Limit reads in your home folder and /Volumes to model files",
         "Deny writes in your home folder",
         "Require an API key for chat requests",
         "Disable the built-in web interface",
@@ -67,11 +69,11 @@ enum Sandbox {
     }
 
     /// Probe TEST-NET-1 by number. No DNS, HTTP, model data or user input.
-    static func leakTest(modelFolder: URL) async -> ProbeResult {
+    static func leakTest(modelFiles: [URL]) async -> ProbeResult {
         await Task.detached {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: sandboxExec)
-            p.arguments = ["-p", profile(modelFolder: modelFolder), "/usr/bin/nc",
+            p.arguments = ["-p", profile(modelFiles: modelFiles), "/usr/bin/nc",
                            "-nzv", "-G", "3", "192.0.2.1", "443"]
             p.environment = ["LC_ALL": "C"]
             let pipe = Pipe()

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 
@@ -6,7 +7,7 @@ import Security
 enum TailscaleShare {
     enum ShareError: LocalizedError {
         case noCLI, status, stopped, key
-        case portTaken(Int)
+        case portTaken(Int, suggestion: Int?)
 
         var errorDescription: String? {
             switch self {
@@ -14,12 +15,70 @@ enum TailscaleShare {
             case .status: return "Could not verify Tailscale status. Check that Tailscale is connected and Serve is enabled."
             case .stopped: return "Tailscale Serve stopped. Check that your network allows Tailscale Serve, then retry."
             case .key: return "Could not access the remote key. Allow Keychain access and restart the model."
-            case .portTaken(let port): return "Tailnet port \(port) is in use. Choose another port under Advanced."
+            case .portTaken(let port, _): return "Tailnet port \(port) is in use. Choose another port under Advanced."
             }
         }
     }
 
     static let defaultPort = 8484
+
+    enum PortPreference: Equatable, Sendable {
+        case automatic
+        case fixed(Int)
+
+        var port: Int {
+            if case .fixed(let port) = self { return port }
+            return defaultPort
+        }
+
+        static func load(from defaults: UserDefaults = .standard) -> Self {
+            let saved = defaults.integer(forKey: "tailscaleSharePort")
+            if (1...65535).contains(saved) { return .fixed(saved) }
+            // Earlier builds only saved a port when it was edited. Even a disabled
+            // share may have clients configured for the previous default.
+            if defaults.object(forKey: "tailscaleShare") != nil && !defaults.bool(forKey: "tailscaleFirstSetup") {
+                return .fixed(defaultPort)
+            }
+            return .automatic
+        }
+
+        func save(to defaults: UserDefaults = .standard) {
+            switch self {
+            case .automatic: defaults.set(true, forKey: "tailscaleFirstSetup")
+            case .fixed(let port):
+                defaults.set(port, forKey: "tailscaleSharePort")
+                defaults.set(false, forKey: "tailscaleFirstSetup")
+            }
+        }
+    }
+
+    struct Endpoint {
+        let address: String
+        let port: Int
+    }
+
+    /// For new addresses avoid collisions with ordinary laptop services too.
+    /// Bind only for the check, without listening or connecting to any service.
+    static func locallyAvailable(_ port: Int) throws -> Bool {
+        guard (1...65535).contains(port) else { return false }
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw ShareError.status }
+        defer { close(fd) }
+        var dualStack: Int32 = 0
+        guard setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &dualStack, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw ShareError.status
+        }
+        var address = sockaddr_in6()
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_family = sa_family_t(AF_INET6)
+        address.sin6_port = UInt16(port).bigEndian
+        let code = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
+        }
+        if code == 0 { return true }
+        if errno == EADDRINUSE { return false }
+        throw ShareError.status
+    }
 
     /// Health checks require no credentials. Only use the host and port from our Serve URL.
     static func testLink(for address: String) -> String? {
@@ -45,6 +104,16 @@ enum TailscaleShare {
 
         func occupied(_ port: Int) -> Bool {
             TCP?[String(port)] != nil || Foreground?.values.contains { $0.occupied(port) } == true
+        }
+
+        func nextPort(after port: Int, available: (Int) throws -> Bool) rethrows -> Int? {
+            let start = port < 1024 ? defaultPort : port + 1
+            for range in [start..<65536, defaultPort..<max(defaultPort, port)] {
+                for candidate in range where !occupied(candidate) {
+                    if try available(candidate) { return candidate }
+                }
+            }
+            return nil
         }
 
         func serving(_ port: Int, localPort: Int) -> Bool {
@@ -117,25 +186,43 @@ enum TailscaleShare {
         private var process: Process?
         var onExit: (() -> Void)?
         private let executable: String?
+        private let available: @Sendable (Int) throws -> Bool
 
-        init(executable: String? = nil) {
+        init(executable: String? = nil, available: @escaping @Sendable (Int) throws -> Bool = { try locallyAvailable($0) }) {
             self.executable = executable
+            self.available = available
         }
 
         func start(port: Int, localPort: Int) async throws -> String {
+            try await start(preference: .fixed(port), localPort: localPort).address
+        }
+
+        func start(preference: PortPreference, localPort: Int) async throws -> Endpoint {
             try Task.checkCancellation()
             stop()
             guard let cli = executable ?? cliPath() else { throw ShareError.noCLI }
-            let host = try await Task.detached {
-                // A recently closed foreground session may take a moment to disappear.
-                for _ in 0..<5 {
-                    if try !config(cli: cli).occupied(port) {
-                        guard case .connected(let host) = connection(cli: cli) else { throw ShareError.status }
-                        return host
-                    }
+            let available = self.available
+            let (host, port) = try await Task.detached {
+                guard case .connected(let host) = connection(cli: cli) else { throw ShareError.status }
+                let requested = preference.port
+                var current = try config(cli: cli)
+                // A closing foreground session may take a moment to disappear.
+                for _ in 0..<4 {
+                    guard current.occupied(requested) else { break }
                     try await Task.sleep(nanoseconds: 200_000_000)
+                    current = try config(cli: cli)
                 }
-                throw ShareError.portTaken(port)
+                // A loopback service alone does not invalidate an existing tailnet URL.
+                if !current.occupied(requested), try (preference != .automatic || available(requested)) {
+                    return (host, requested)
+                }
+                let next = try current.nextPort(after: requested, available: available)
+                guard preference == .automatic, let next else {
+                    throw ShareError.portTaken(requested, suggestion: next)
+                }
+                // Recheck before asking Serve to reserve the new port.
+                guard try !config(cli: cli).occupied(next) else { throw ShareError.portTaken(next, suggestion: nil) }
+                return (host, next)
             }.value
             try Task.checkCancellation()
             let p = Process()
@@ -163,7 +250,7 @@ enum TailscaleShare {
                     let ready = try await Task.detached { try config(cli: cli).serving(port, localPort: localPort) }.value
                     try Task.checkCancellation()
                     guard process === p, p.isRunning else { throw ShareError.stopped }
-                    if ready { return "http://\(host):\(port)/v1" }
+                    if ready { return Endpoint(address: "http://\(host):\(port)/v1", port: port) }
                 }
                 throw ShareError.status
             } catch {

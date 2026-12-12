@@ -67,6 +67,9 @@ struct ModelEntry: Identifiable, Hashable {
     var folder: URL
     var mmproj: URL?
     var sizeBytes: Int64
+    var parts: [URL] = []
+
+    var readableFiles: [URL] { (parts.isEmpty ? [path] : parts) + [mmproj].compactMap { $0 } }
 
     var id: String { path.path }
 

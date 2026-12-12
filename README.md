@@ -19,9 +19,9 @@ A native Mac app for chatting with local GGUF models. Search encrypted conversat
 ## Get your first reply
 
 1. Install [Homebrew](https://brew.sh) if needed. In Terminal, run `brew install llama.cpp`. This supplies the local inference engine.
-2. Bring your own compatible GGUF chat model. Download it from a publisher you trust and put it in its own folder under `~/Models`. Keep numbered parts together. For images, put the matching `mmproj` file beside the model. Start small if memory is limited.
-3. Choose **Check Setup** or **Model → Rescan Models**. Hermit skips incomplete split sets and starts with the smallest model if you haven’t chosen one yet.
-4. Choose **New Chat** and pick a model in the composer. Once it says **Loaded**, type a question and press Return. Shift-Return adds a line.
+2. Download a compatible GGUF chat model from a publisher you trust. Start small if memory is limited. If you just installed llama.cpp, click **Check Setup**.
+3. Drop the GGUF file into Hermit or choose **Model → Add Model…**. The file stays where it is. To discover a whole collection, use **Add Folder…**.
+4. Choose **New Chat** and pick a model in the composer. Click **Load Model** if needed. Once it says **Loaded**, type a question and press Return. Shift-Return adds a line.
 
 Hermit does not host, bundle or update model weights. Model publishers set their own licensing terms.
 
@@ -30,9 +30,21 @@ Hermit does not host, bundle or update model weights. Model publishers set their
 
 ![Setup assistant showing the Homebrew command, Models folder and starter model link](docs/setup.png)
 
-Use **Open Models Folder** to create the folder. The model link opens Hugging Face in your browser. Move the downloaded GGUF into the folder and click **Check Setup**.
+The starter link opens Hugging Face in your browser. After the download finishes, drag the GGUF from Downloads into Hermit.
 
 </details>
+
+### Manage models
+
+**Settings → Library** lists individual files and watched folders. Hermit always looks under `~/Models`. Add other folders, including folders on external drives, to discover new GGUF files in their subfolders automatically. You can also choose **Model → Rescan Models**.
+
+- **Single files** stay in place. Hermit saves the location in local preferences. It won’t add every other model in Downloads.
+- **Split models** need all numbered parts together. Select any part or add the folder. Incomplete sets are skipped.
+- **Vision models** need their own folder with one matching `mmproj` GGUF. Use **Add Folder…** for that folder. Hermit skips ambiguous projectors.
+- **External drives** can be reconnected at the same path. Reconnect the drive before loading a model and unload it before ejecting. If you move or rename a folder, add its new location.
+- **Remove from Library** forgets a location. Files stay on disk, and an already loaded model stays in memory until you unload it.
+
+![Model library with a folder on an external drive and an individual download](docs/library.png)
 
 ### Chat controls
 
@@ -61,7 +73,7 @@ You decide when to install. Wait for active replies and shared requests to finis
 
 **Storage.** Saved agents and chats, including summaries, are encrypted using AES-256-GCM in `~/Library/Application Support/Hermit/Chats`. The key lives in the login Keychain under “Hermit chat key”. Losing it can make the files unreadable. Markdown exports, clipboard contents, model files, preferences, logs and process memory are outside this encryption. Treat them as sensitive.
 
-**Process restrictions.** The [sandbox profile](Sources/Hermit/Sandbox.swift) runs under macOS `sandbox-exec` for the server and watchdog. It restricts outbound IP connections, DNS services and access to the home directory, with a read exception for the selected model folder. It allows Unix sockets and access to other parts of the filesystem. Keep unrelated files out of the model folder. Only use trusted builds, runtimes and model files.
+**Process restrictions.** The [sandbox profile](Sources/Hermit/Sandbox.swift) runs under macOS `sandbox-exec` for the server and watchdog. It restricts outbound IP connections and DNS services. Within your home directory and `/Volumes`, the server gets read access to the selected model files, including numbered parts and the detected vision file. It allows Unix sockets and access to other parts of the filesystem. Only use trusted builds, runtimes and model files.
 
 **Verification.** The Privacy panel samples IP connections every two seconds and can miss short connections. The manual probe attempts one TCP connection to a reserved documentation address with the same profile. Only an explicit permission denial passes. A timeout or unreachable network is inconclusive. This check does not cover every route, process, protocol or macOS version. Hermit has not had an independent security audit.
 
@@ -69,7 +81,7 @@ You decide when to install. Wait for active replies and shared requests to finis
 
 Want to use your Mac’s model from a phone or another computer? Hermit can share the model with an **OpenAI-compatible chat app** on your private Tailscale network. Your Mac runs the model. The other device needs Tailscale and a chat app that accepts a custom HTTP Base URL. You don’t need to install Hermit or download the model there.
 
-**Local chat works without Tailscale.** Sharing is off by default. Leave port **8484** alone unless Hermit says it’s in use. Hermit manages [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) for you. No Terminal commands, router changes or public links are needed for sharing.
+**Local chat works without Tailscale.** Sharing is off by default. On first setup Hermit starts at port **8484**, skips busy ports and saves the first one that works. Hermit manages [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) for you. No Terminal commands, router changes or public links are needed for sharing.
 
 ### 1. Connect both devices
 
@@ -81,6 +93,8 @@ Want to use your Mac’s model from a phone or another computer? Hermit can shar
 2. Click **Tailscale** at the bottom of the chat sidebar. You can also press **⌘,** and select **Tailscale** in Settings.
 3. Look for **Tailscale connected**. If you just signed in, click **Check Again**. If the model is unloaded, click **Load Model**.
 4. Turn on **Share this model over Tailscale**. This restarts the model and can interrupt a reply. Wait for **Sharing your model**.
+
+If your saved Tailscale port is taken, Hermit waits for your choice. Retry your existing port or accept the suggested alternative. You can also pick a specific port under **Advanced**. After switching, copy the new Base URL to your other devices. The API key stays the same.
 
 ![Tailscale settings with a sample address, hidden API key, model ID and test link](docs/tailscale.png)
 
@@ -103,7 +117,7 @@ Send a short message. A reply confirms that the app can reach Hermit and use the
 | What you see | What to try |
 | --- | --- |
 | Switch is unavailable | Finish local setup and connect Tailscale. Click **Check Again**. If your network requires device approval, ask its admin. |
-| Sharing won’t start | Check that your network allows Serve. Click **Retry**. For a busy port, open **Advanced**, choose an unused port and click **Apply**. Copy the new Base URL. |
+| Sharing won’t start | Check that your network allows Serve. Click **Retry**. For a busy saved port, retry or accept the suggested alternative and copy the new Base URL. |
 | Test link times out | Check that the Mac is awake, the model is running and both devices are connected. On a managed network, check access to the Mac’s TCP port. If the name won’t resolve, check [MagicDNS](https://tailscale.com/docs/features/magicdns). |
 | Test works but chat fails | Use a client that makes requests directly from your device and accepts HTTP over Tailscale. Check for a duplicate `/v1`. For a 401 error, copy the key again. After switching models, update the Model ID. |
 

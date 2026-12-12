@@ -39,6 +39,10 @@ struct HermitApp: App {
                     .disabled(!state.hasServer || state.models.isEmpty)
             }
             CommandMenu("Model") {
+                Button("Add Model…") { state.library.choose(folders: false) }
+                Button("Add Folder…") { state.library.choose(folders: true) }
+                LibrarySettingsButton(state: state)
+                Divider()
                 Button("Rescan Models") { state.refreshModels() }
                     .disabled(state.activity != nil)
                 Button("Load Model") { state.startModel() }
