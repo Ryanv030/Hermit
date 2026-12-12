@@ -6,6 +6,7 @@ dist/
 .claude/
 *.gguf
 *.hermit
+*.agent
 .env
 .env.*
 *.p12

@@ -105,6 +105,32 @@ enum SelfTest {
             }
         }
 
+        if extended {
+            var chat = Conversation(messages: [
+                ChatMessage(role: .user, content: "For my train trip the destination is Lisbon and my seat is 12."),
+                ChatMessage(role: .assistant, content: "I have noted your train to Lisbon and seat 12."),
+                ChatMessage(role: .user, content: "Is a backpack useful?"),
+                ChatMessage(role: .assistant, content: "Yes, for carrying essentials."),
+                ChatMessage(role: .user, content: "Should I pack a book?"),
+                ChatMessage(role: .assistant, content: "Yes.")
+            ])
+            let original = chat.messages
+            do {
+                guard let plan = Compaction(chat) else { throw Compaction.Failure.incomplete }
+                chat.summary = try await ChatClient.compact(plan, baseURL: base, apiKey: server.apiKey)
+                check(chat.summarizedCount == 2 && original == chat.messages,
+                      "local summary preserves transcript and the last two turns")
+                chat.messages.append(ChatMessage(role: .user, content: "What city am I traveling to? One word."))
+                var answer = ""
+                for try await delta in ChatClient.stream(baseURL: base, apiKey: server.apiKey, conversation: chat, samplingSeed: 42) {
+                    answer += delta.content
+                }
+                check(answer.localizedCaseInsensitiveContains("Lisbon"), "a reply uses information from the summary")
+            } catch {
+                check(false, "chat compaction: \(error.localizedDescription)")
+            }
+        }
+
         // 5. Image
         if extended, model.mmproj != nil {
             let png = solidPNG(red: 1, green: 0, blue: 0)

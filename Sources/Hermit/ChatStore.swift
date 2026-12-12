@@ -42,25 +42,49 @@ final class ChatStore {
     }
 
     func loadAll() -> [Conversation] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        var chats: [Conversation] = []
-        for file in files where file.pathExtension == "hermit" {
-            do {
-                let sealed = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
-                let plain = try AES.GCM.open(sealed, using: key)
-                chats.append(try decoder.decode(Conversation.self, from: plain))
-            } catch {
-                NSLog("Hermit: skipped unreadable chat file %@: %@", file.lastPathComponent, "\(error)")
-            }
-        }
+        let chats: [Conversation] = loadFiles(extension: "hermit")
         return chats.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    func loadAgents() -> [ChatAgent] {
+        loadFiles(extension: "agent")
+    }
+
+    private func loadFiles<T: Decodable>(extension suffix: String) -> [T] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        var items: [T] = []
+        for file in files where file.pathExtension == suffix {
+            do {
+                let sealed = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+                let plain = try AES.GCM.open(sealed, using: key)
+                items.append(try decoder.decode(T.self, from: plain))
+            } catch {
+                NSLog("Hermit: skipped unreadable file %@: %@", file.lastPathComponent, "\(error)")
+            }
+        }
+        return items
+    }
+
     func save(_ chat: Conversation) throws {
-        let plain = try encoder.encode(chat)
+        try save(chat, to: fileURL(for: chat.id))
+    }
+
+    func saveAgent(_ agent: ChatAgent) throws {
+        try save(agent, to: agentURL(agent.id))
+    }
+
+    func deleteAgent(_ id: UUID) throws {
+        try FileManager.default.removeItem(at: agentURL(id))
+    }
+
+    private func agentURL(_ id: UUID) -> URL {
+        directory.appendingPathComponent("\(id.uuidString).agent")
+    }
+
+    private func save<T: Encodable>(_ item: T, to url: URL) throws {
+        let plain = try encoder.encode(item)
         let sealed = try AES.GCM.seal(plain, using: key)
         guard let combined = sealed.combined else { return }
-        let url = fileURL(for: chat.id)
         try combined.write(to: url, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }

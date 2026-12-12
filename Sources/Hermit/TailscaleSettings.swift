@@ -104,10 +104,10 @@ struct TailscaleSettings: View {
             case .starting: Label("Loading model…", systemImage: "hourglass")
             case .failed, .stopped:
                 HStack {
-                    Label(state.server.status == .stopped ? "Model stopped" : "Model failed to load. Check the Privacy panel.",
+                    Label(state.server.status == .stopped ? "Model unloaded" : "Model failed to load. Check the Privacy panel.",
                           systemImage: "pause.circle")
                     Spacer()
-                    Button("Start Model") { state.startModel() }
+                    Button("Load Model") { state.startModel() }
                 }
             }
         }

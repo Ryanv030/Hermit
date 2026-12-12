@@ -40,11 +40,16 @@ struct HermitApp: App {
             }
             CommandMenu("Model") {
                 Button("Rescan Models") { state.refreshModels() }
-                Button("Start Model") { state.startModel() }
+                    .disabled(state.activity != nil)
+                Button("Load Model") { state.startModel() }
+                    .disabled(state.server.isActive || state.selectedModel == nil || state.activity != nil)
                     .keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("Stop Model") { state.stopModel() }
-                Button("Stop Reply") { state.stopGenerating() }
-                    .keyboardShortcut(".")
+                Button("Unload Model") { state.stopModel() }
+                    .disabled(!state.server.isActive || state.activity != nil)
+                if let activity = state.activity {
+                    Button(activity.isCompacting ? "Cancel Compaction" : "Stop Reply") { state.stopGenerating() }
+                        .keyboardShortcut(".")
+                }
                 Divider()
                 Button("Privacy Panel") { state.showPrivacy.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])

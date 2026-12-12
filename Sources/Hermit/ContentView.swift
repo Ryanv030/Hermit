@@ -14,7 +14,7 @@ struct ContentView: View {
                 ForEach(sections, id: \.title) { section in
                     Section(section.title) {
                         ForEach(section.chats) { chat in
-                            ChatRow(chat: chat, generating: state.generatingID == chat.id)
+                            ChatRow(chat: chat, generating: state.activity?.chatID == chat.id)
                                 .tag(chat.id)
                                 .contextMenu {
                                     Button("Rename…") {
@@ -58,7 +58,6 @@ struct ContentView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .principal) { ModelBar() }
             ToolbarItem(placement: .primaryAction) {
                 Button { state.showPrivacy.toggle() } label: {
                     Label("Privacy", systemImage: state.monitor.outsideSeen.isEmpty ? "lock.shield" : "exclamationmark.shield.fill")
@@ -316,83 +315,6 @@ struct ShellBadge: View {
                 ))
             )
             .shadow(color: .black.opacity(0.12), radius: size * 0.08, y: size * 0.03)
-    }
-}
-
-/// Every model as a one-click button in the top row. More than five go into a menu.
-struct ModelBar: View {
-    @Environment(AppState.self) private var state
-    private let visible = 5
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(state.models.prefix(visible)) { model in
-                ModelChip(model: model)
-            }
-            if state.models.count > visible {
-                Menu {
-                    ForEach(state.models.dropFirst(visible)) { model in
-                        Button(state.displayName(model)) { state.selectModel(model) }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More models")
-            }
-            if state.models.isEmpty {
-                Text("No models in ~/Models").font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        .padding(3)
-    }
-}
-
-private struct ModelChip: View {
-    @Environment(AppState.self) private var state
-    var model: ModelEntry
-
-    private var selected: Bool { model.path.path == state.selectedModelPath }
-
-    var body: some View {
-        Button {
-            if !selected || !state.server.isActive { state.selectModel(model) }
-        } label: {
-            HStack(spacing: 6) {
-                if selected { StatusDot(status: state.server.status) }
-                Text(state.displayName(model))
-                    .font(.callout.weight(selected ? .semibold : .regular))
-                    .lineLimit(1)
-                if model.mmproj != nil {
-                    Image(systemName: "eye").font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(selected ? Color.accentColor.opacity(0.16) : Color.clear))
-            .overlay(Capsule().strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.clear))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(selected ? Color.primary : Color.secondary)
-        .help(help)
-    }
-
-    private var help: String {
-        var lines = [model.name, model.sizeLabel + (model.mmproj != nil ? ", can see images" : "")]
-        if selected {
-            switch state.server.status {
-            case .ready: lines.append("Running in the sandbox")
-            case .starting: lines.append("Loading…")
-            case .stopped: lines.append("Stopped. Click to start.")
-            case .failed(let why): lines.append(why + " Click to try again.")
-            }
-        } else {
-            lines.append("Click to switch to this model")
-        }
-        return lines.joined(separator: "\n")
     }
 }
 

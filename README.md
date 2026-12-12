@@ -1,6 +1,6 @@
 # Hermit 🐚
 
-A native Mac app for chatting with local GGUF models. Search encrypted conversations, attach images with a compatible model, and switch models from the toolbar. No account or hosted API required.
+A native Mac app for chatting with local GGUF models. Search encrypted conversations, attach images with a compatible model, and switch models in the message composer. No account or hosted API required.
 
 **Experimental · macOS 14+ · Apple silicon · MIT**
 
@@ -21,7 +21,7 @@ A native Mac app for chatting with local GGUF models. Search encrypted conversat
 1. Install [Homebrew](https://brew.sh) if needed. In Terminal, run `brew install llama.cpp`. This supplies the local inference engine.
 2. Bring your own compatible GGUF chat model. Download it from a publisher you trust and put it in its own folder under `~/Models`. Keep numbered parts together. For images, put the matching `mmproj` file beside the model. Start small if memory is limited.
 3. Choose **Check Setup** or **Model → Rescan Models**. Hermit skips incomplete split sets and starts with the smallest model if you haven’t chosen one yet.
-4. Choose **New Chat**, wait for the green dot, type a question and press Return. Shift-Return adds a line. Press ⌘. to stop a reply.
+4. Choose **New Chat** and pick a model in the composer. Once it says **Loaded**, type a question and press Return. Shift-Return adds a line.
 
 Hermit does not host, bundle or update model weights. Model publishers set their own licensing terms.
 
@@ -34,6 +34,14 @@ Use **Open Models Folder** to create the folder. The model link opens Hugging Fa
 
 </details>
 
+### Chat controls
+
+**Loaded** means the model is in memory. During a reply, **Stop Reply** (⌘.) replaces Send and keeps the model loaded. To free memory, open the model menu in the composer and choose **Unload Model**. Unloading also pauses Tailscale sharing. Choose **Load Model** to start again.
+
+- **Tools → System Prompt** sets instructions for this chat. Try **Add example**, then edit the text. Check **Save as reusable agent** to give those instructions a name.
+- **Agent → New Agent** creates a named system prompt. Choose **Save & Use**, then pick the agent in any other chat. **Edit Agents** changes the saved instructions and applies them here. Other chats keep their own copy. **Clear Instructions** resets this chat. Agents only guide replies and have no tools or background tasks.
+- **Tools → Compact Chat** becomes available after three replies. The local model summarizes older text, keeping the last two exchanges in full. Future replies use that summary and the messages that follow it. Compaction skips images and thinking traces, and the summary can miss details. **View summary → Use Full History** restores the original context. You can always read, search and export the full conversation.
+
 ### Stable updates
 
 Choose **Hermit → Check for Updates…** anytime. To opt into daily checks, open **Settings → Updates**. Checks contact GitHub and its download servers. The [Sparkle](https://sparkle-project.org/) updater verifies the signed feed and download using a public key embedded in the app. This protects subsequent updates. It cannot authenticate your initial download for you.
@@ -45,13 +53,13 @@ You decide when to install. Wait for active replies and shared requests to finis
 - macOS may ask for Keychain access again after an update. Only grant access to a build you trust. Keep the original key if you need to open previous chats.
 - If the model fails to load, open **Privacy** (⌥⌘I) and check the server log. Update llama.cpp with `brew upgrade llama.cpp`. Hermit looks in `/opt/homebrew/bin` and `/usr/local/bin` for `llama-server`.
 - If memory is tight, try a smaller model, lower the context to 4K and reduce the conversation cache in **Settings**. New settings start at 8K context and a 1 GB conversation cache. Restart the model to apply changes.
-- Thinking modes depend on the model's chat template. Start with **Off**. The eye icon indicates a detected vision file. It cannot verify compatibility.
+- Thinking modes depend on the model's chat template. Start with **Off**. The **Vision** label in the model menu indicates a detected vision file. It cannot verify compatibility.
 
 ## Privacy and limits
 
 **Local inference.** Hermit sends chats to a llama.cpp process on 127.0.0.1. It requests offline mode, disables the built-in web UI and slots page, and uses a random per-start key for the chat API. Some endpoints such as health checks can be public on loopback. Hermit rejects HTTP redirects for chat requests.
 
-**Storage.** Each saved chat is encrypted using AES-256-GCM in `~/Library/Application Support/Hermit/Chats`. The key lives in the login Keychain under “Hermit chat key”. Losing it can make the files unreadable. Markdown exports, clipboard contents, model files, preferences, logs and process memory are outside this encryption. Treat them as sensitive.
+**Storage.** Saved agents and chats, including summaries, are encrypted using AES-256-GCM in `~/Library/Application Support/Hermit/Chats`. The key lives in the login Keychain under “Hermit chat key”. Losing it can make the files unreadable. Markdown exports, clipboard contents, model files, preferences, logs and process memory are outside this encryption. Treat them as sensitive.
 
 **Process restrictions.** The [sandbox profile](Sources/Hermit/Sandbox.swift) runs under macOS `sandbox-exec` for the server and watchdog. It restricts outbound IP connections, DNS services and access to the home directory, with a read exception for the selected model folder. It allows Unix sockets and access to other parts of the filesystem. Keep unrelated files out of the model folder. Only use trusted builds, runtimes and model files.
 
@@ -71,7 +79,7 @@ Want to use your Mac’s model from a phone or another computer? Hermit can shar
 
 1. Get a reply in Hermit first. Leave the Mac awake and Hermit open.
 2. Click **Tailscale** at the bottom of the chat sidebar. You can also press **⌘,** and select **Tailscale** in Settings.
-3. Look for **Tailscale connected**. If you just signed in, click **Check Again**. If the model is stopped, click **Start Model**.
+3. Look for **Tailscale connected**. If you just signed in, click **Check Again**. If the model is unloaded, click **Load Model**.
 4. Turn on **Share this model over Tailscale**. This restarts the model and can interrupt a reply. Wait for **Sharing your model**.
 
 ![Tailscale settings with a sample address, hidden API key, model ID and test link](docs/tailscale.png)
@@ -101,7 +109,7 @@ Send a short message. A reply confirms that the app can reach Hermit and use the
 
 ### Stop sharing and protect your key
 
-Turn the switch off to stop sharing and restart the local model. Quitting Hermit or stopping the model also ends the session. If you leave the switch on, sharing resumes when the model starts again.
+Turn the switch off to stop sharing and restart the local model. Quitting Hermit or unloading the model also ends the session. If you leave the switch on, sharing resumes when the model starts again.
 
 Anyone with network access and the API key can use your Mac’s model. All clients share one key and there are no per-user quotas. Keep the key out of screenshots, logs and public messages. **Advanced → Replace API Key** restarts the model and requires you to update every client. Sharing does not sync your saved chats. The other chat app may keep its own history.
 
@@ -119,7 +127,7 @@ dist/Hermit.app/Contents/MacOS/Hermit --selftest
 
 The automated tests run without a model or a Tailscale login. They use temporary files and a fake Tailscale executable. The macOS workflow runs them and checks the app signature on pushes and pull requests.
 
-The optional self-test loads the smallest model in `~/Models` and uses temporary storage and keys. Add `--model-dir PATH` to limit discovery, `--extended` to check model-specific reasoning and vision responses, or `--tailscale` to **temporarily expose a real test model on tailnet port 48484**. Only use that last flag on a trusted test network. No live sharing is needed for the default checks.
+The optional self-test loads the smallest model in `~/Models` and uses temporary storage and keys. Add `--model-dir PATH` to limit discovery, `--extended` to check compaction, model-specific reasoning and vision responses, or `--tailscale` to **temporarily expose a real test model on tailnet port 48484**. Only use that last flag on a trusted test network. No live sharing is needed for the default checks.
 
 Pull requests are welcome. See [contributing](CONTRIBUTING.md) and [stable releases](docs/releases.md). See [security reporting](SECURITY.md) before sharing logs or reporting a privacy issue.
 

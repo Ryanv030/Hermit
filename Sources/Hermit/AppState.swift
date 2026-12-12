@@ -11,7 +11,24 @@ final class AppState {
     var selectedModelPath: String? {
         didSet { UserDefaults.standard.set(selectedModelPath, forKey: "selectedModelPath") }
     }
-    var generatingID: UUID?
+    enum Activity: Equatable {
+        case reply(UUID)
+        case compact(UUID)
+
+        var chatID: UUID {
+            switch self {
+            case .reply(let id), .compact(let id): return id
+            }
+        }
+
+        var isCompacting: Bool {
+            if case .compact = self { return true }
+            return false
+        }
+    }
+
+    private(set) var activity: Activity?
+    private(set) var agents: [ChatAgent] = []
     var errorMessage: String?
     var storeError: String?
     var showPrivacy = false
@@ -44,6 +61,7 @@ final class AppState {
         do {
             store = try ChatStore()
             conversations = store?.loadAll() ?? []
+            agents = store?.loadAgents() ?? []
         } catch {
             storeError = error.localizedDescription
         }
@@ -204,7 +222,7 @@ final class AppState {
     }
 
     func delete(_ id: UUID) {
-        if generatingID == id { stopGenerating() }
+        if activity?.chatID == id { stopGenerating() }
         conversations.removeAll { $0.id == id }
         do { try store?.delete(id) } catch { errorMessage = error.localizedDescription }
         if selectedID == id { selectedID = conversations.first?.id }
@@ -227,8 +245,29 @@ final class AppState {
 
     func setSystemPrompt(_ text: String) {
         guard let i = selectedIndex else { return }
+        if conversations[i].systemPrompt != text { conversations[i].agentName = nil }
         conversations[i].systemPrompt = text
         persist(i)
+    }
+
+    func useAgent(_ agent: ChatAgent?) {
+        guard let i = selectedIndex else { return }
+        conversations[i].useAgent(agent)
+        persist(i)
+    }
+
+    func saveAgent(_ agent: ChatAgent) throws {
+        guard let store else { throw CocoaError(.fileWriteNoPermission) }
+        try store.saveAgent(agent)
+        agents.removeAll { $0.id == agent.id }
+        agents.append(agent)
+        useAgent(agent)
+    }
+
+    func deleteAgent(_ agent: ChatAgent) throws {
+        guard let store else { throw CocoaError(.fileWriteNoPermission) }
+        try store.deleteAgent(agent.id)
+        agents.removeAll { $0.id == agent.id }
     }
 
     func exportMarkdown(_ id: UUID) {
@@ -244,12 +283,49 @@ final class AppState {
         }
     }
 
+    // MARK: context
+
+    func compactChat() {
+        guard activity == nil, server.status == .ready, let base = server.baseURL,
+              let i = selectedIndex, let plan = Compaction(conversations[i]) else { return }
+        let id = conversations[i].id
+        let key = server.apiKey
+        activity = .compact(id)
+        generation = Task {
+            defer {
+                activity = nil
+                generation = nil
+            }
+            do {
+                let summary = try await ChatClient.compact(plan, baseURL: base, apiKey: key)
+                try Task.checkCancellation()
+                guard let j = conversations.firstIndex(where: { $0.id == id }) else { return }
+                try saveSummary(summary, at: j)
+            } catch {
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    func useFullHistory() {
+        guard activity == nil, let i = selectedIndex else { return }
+        do { try saveSummary(nil, at: i) } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func saveSummary(_ summary: ChatSummary?, at index: Int) throws {
+        guard let store else { throw CocoaError(.fileWriteNoPermission) }
+        var updated = conversations[index]
+        updated.summary = summary
+        try store.save(updated)
+        conversations[index] = updated
+    }
+
     // MARK: sending
 
     func send(_ text: String, images: [Data]) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
-        guard generatingID == nil, server.status == .ready else { return }
+        guard activity == nil, server.status == .ready else { return }
         if selectedIndex == nil { newChat() }
         guard let i = selectedIndex else { return }
 
@@ -263,7 +339,7 @@ final class AppState {
 
     /// Drops the last reply and asks again.
     func regenerate() {
-        guard generatingID == nil, server.status == .ready, let i = selectedIndex,
+        guard activity == nil, server.status == .ready, let i = selectedIndex,
               conversations[i].messages.last?.role == .assistant else { return }
         conversations[i].messages.removeLast()
         generate(chatID: conversations[i].id)
@@ -275,13 +351,13 @@ final class AppState {
 
     private func generate(chatID: UUID) {
         guard server.status == .ready, let base = server.baseURL else {
-            errorMessage = "The model is not running yet. Start it from the toolbar."
+            errorMessage = "Choose Load Model in the composer."
             return
         }
         guard let i = conversations.firstIndex(where: { $0.id == chatID }) else { return }
         let request = conversations[i]
         conversations[i].messages.append(ChatMessage(role: .assistant, content: ""))
-        generatingID = chatID
+        activity = .reply(chatID)
         let key = server.apiKey
 
         generation = Task {
@@ -304,7 +380,7 @@ final class AppState {
     }
 
     private func finish(_ chatID: UUID) {
-        generatingID = nil
+        activity = nil
         generation = nil
         guard let j = conversations.firstIndex(where: { $0.id == chatID }) else { return }
         if let last = conversations[j].messages.last, last.role == .assistant,

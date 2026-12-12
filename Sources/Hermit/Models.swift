@@ -45,6 +45,20 @@ struct Conversation: Identifiable, Codable, Equatable {
     var messages: [ChatMessage] = []
     var systemPrompt = ""
     var thinking: ThinkingMode = .off
+    // Snapshots keep existing chats independent of later edits to saved agents.
+    var agentName: String?
+    var summary: ChatSummary?
+
+    mutating func useAgent(_ agent: ChatAgent?) {
+        agentName = agent?.name
+        systemPrompt = agent?.instructions ?? ""
+    }
+}
+
+struct ChatAgent: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var instructions: String
 }
 
 struct ModelEntry: Identifiable, Hashable {

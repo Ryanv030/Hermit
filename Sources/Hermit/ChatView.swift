@@ -6,7 +6,7 @@ struct ChatView: View {
     @Environment(AppState.self) private var state
     @State private var draft = ""
     @State private var attachments: [Data] = []
-    @State private var showSystemPrompt = false
+    @State private var otherDrafts: [UUID: (String, [Data])] = [:]
     @FocusState private var composerFocused: Bool
 
     private let column: CGFloat = 760
@@ -15,29 +15,29 @@ struct ChatView: View {
         if let i = state.selectedIndex {
             let chat = state.conversations[i]
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        if chat.messages.isEmpty {
-                            EmptyChat()
+                VStack(spacing: 0) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            if chat.messages.isEmpty {
+                                EmptyChat()
+                            }
+                            ForEach(chat.messages) { message in
+                                MessageRow(
+                                    message: message,
+                                    isStreaming: state.activity == .reply(chat.id) && message.id == chat.messages.last?.id,
+                                    isLast: message.id == chat.messages.last?.id,
+                                    canAskAgain: state.activity == nil && state.server.status == .ready
+                                )
+                                .id(message.id)
+                            }
+                            Color.clear.frame(height: 1).id("bottom")
                         }
-                        ForEach(chat.messages) { message in
-                            MessageRow(
-                                message: message,
-                                isStreaming: state.generatingID == chat.id && message.id == chat.messages.last?.id,
-                                isLast: message.id == chat.messages.last?.id,
-                                canAskAgain: state.generatingID == nil && state.server.status == .ready
-                            )
-                            .id(message.id)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
+                        .padding(.horizontal, 24)
+                        .padding(.top, 20)
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: column)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 20)
-                    .padding(.bottom, 12)
-                    .frame(maxWidth: column)
-                    .frame(maxWidth: .infinity)
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
                     composer(chat)
                 }
                 .onChange(of: chat.messages.last?.content.count) {
@@ -46,23 +46,31 @@ struct ChatView: View {
                 .onChange(of: chat.messages.last?.reasoning.count) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
-                .onChange(of: chat.id) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                    composerFocused = true
+                .onChange(of: chat.id) { old, new in
+                    if (!draft.isEmpty || !attachments.isEmpty), state.conversations.contains(where: { $0.id == old }) {
+                        otherDrafts[old] = (draft, attachments)
+                    }
+                    (draft, attachments) = otherDrafts.removeValue(forKey: new) ?? ("", [])
                 }
-                .onAppear { composerFocused = true }
+                .onChange(of: state.conversations.count) {
+                    let ids = Set(state.conversations.map(\.id))
+                    otherDrafts = otherDrafts.filter { ids.contains($0.key) }
+                }
+                .task(id: chat.id) {
+                    composerFocused = true
+                    await Task.yield()
+                    if !Task.isCancelled { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             }
             .navigationTitle(chat.title)
-            .sheet(isPresented: $showSystemPrompt) {
-                SystemPromptSheet(text: chat.systemPrompt) { state.setSystemPrompt($0) }
-            }
         }
     }
 
     @ViewBuilder
     private func composer(_ chat: Conversation) -> some View {
-        let generating = state.generatingID == chat.id
-        let canSend = state.server.status == .ready && state.generatingID == nil && !(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+        let needsVision = !attachments.isEmpty && state.selectedModel?.mmproj == nil
+        let canSend = state.server.status == .ready && state.activity == nil && !needsVision
+            && !(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
         VStack(alignment: .leading, spacing: 10) {
             if !attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -79,6 +87,7 @@ struct ChatView: View {
                                         .foregroundStyle(.white, .black.opacity(0.6))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Remove image")
                                 .padding(3)
                             }
                         }
@@ -86,68 +95,47 @@ struct ChatView: View {
                 }
             }
 
-            ZStack(alignment: .topLeading) {
-                if draft.isEmpty {
-                    Text(state.server.status == .ready ? "Message \(state.selectedModel.map(state.displayName) ?? "the model")" : "Message")
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 5)
-                        .padding(.top, 1)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: $draft)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 22, maxHeight: 180)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .focused($composerFocused)
-                    .onKeyPress(.return, phases: .down) { press in
-                        if press.modifiers.contains(.shift) { return .ignored }
-                        submit()
-                        return .handled
-                    }
+            if needsVision {
+                Text("Choose a vision model or remove the images to send.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    Image(systemName: "brain").foregroundStyle(.secondary)
-                    Picker("Thinking", selection: Binding(get: { chat.thinking }, set: { state.setThinking($0) })) {
-                        ForEach(ThinkingMode.allCases) { Text($0.shortLabel).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .fixedSize()
-                }
-                .help("Thinking: slower but more careful answers. Use High for code and hard problems.")
-
-                ComposerIcon(systemName: "photo.badge.plus", help: state.selectedModel?.mmproj == nil ? "This model cannot see images" : "Attach images") {
-                    pickImages()
-                }
-                .disabled(state.selectedModel?.mmproj == nil)
-
-                ComposerIcon(systemName: chat.systemPrompt.isEmpty ? "text.bubble" : "text.bubble.fill",
-                             help: chat.systemPrompt.isEmpty ? "Add a system prompt for this chat" : "Edit this chat's system prompt") {
-                    showSystemPrompt = true
-                }
-
-                Spacer(minLength: 8)
-
-                ModelStatusPill()
-
-                if generating {
-                    RoundButton(systemName: "stop.fill", enabled: true, help: "Stop the reply (⌘.)") {
-                        state.stopGenerating()
-                    }
-                } else {
-                    RoundButton(systemName: "arrow.up", enabled: canSend, help: "Send (Return)") {
-                        submit()
+            // Measure the draft independently so TextEditor grows until it needs to scroll.
+            Text(draft + " ")
+                .font(.system(size: 15))
+                .lineLimit(4...10)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5)
+                .hidden()
+                .accessibilityHidden(true)
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    ZStack(alignment: .topLeading) {
+                        if draft.isEmpty {
+                            Text("Message Hermit")
+                                .font(.system(size: 15))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
+                        }
+                        TextEditor(text: $draft)
+                            .font(.system(size: 15))
+                            .accessibilityLabel("Message Hermit")
+                            .scrollContentBackground(.hidden)
+                            .focused($composerFocused)
+                            .onKeyPress(.return, phases: .down) { press in
+                                if press.modifiers.contains(.shift) { return .ignored }
+                                if canSend { submit() }
+                                return .handled
+                            }
                     }
                 }
-            }
+
+            ComposerActions(chat: chat, canSend: canSend, send: submit, attach: pickImages)
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color(nsColor: .textBackgroundColor))
@@ -166,7 +154,7 @@ struct ChatView: View {
     }
 
     private func submit() {
-        guard state.generatingID == nil, state.server.status == .ready else { return }
+        guard state.activity == nil, state.server.status == .ready else { return }
         let text = draft
         let images = attachments
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return }
@@ -329,85 +317,6 @@ struct MessageRow: View {
     }
 }
 
-/// The model's status, name and start/stop button, beside Send.
-private struct ModelStatusPill: View {
-    @Environment(AppState.self) private var state
-
-    var body: some View {
-        HStack(spacing: 7) {
-            if state.server.status == .starting {
-                ProgressView().controlSize(.mini)
-            } else {
-                StatusDot(status: state.server.status)
-            }
-            Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Button {
-                state.server.isActive ? state.stopModel() : state.startModel()
-            } label: {
-                Image(systemName: state.server.isActive ? "stop.circle" : "play.circle")
-                    .font(.system(size: 14))
-            }
-            .buttonStyle(.borderless)
-            .help(state.server.isActive ? "Stop the model and free its memory" : "Start the model")
-        }
-        .padding(.leading, 9)
-        .padding(.trailing, 5)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(Color.primary.opacity(0.05)))
-        .help(helpText)
-    }
-
-    private var text: String {
-        switch state.server.status {
-        case .ready: return "Ready"
-        case .starting: return "Loading"
-        case .stopped: return "Stopped"
-        case .failed: return "Failed"
-        }
-    }
-
-    private var helpText: String {
-        if case .failed(let why) = state.server.status { return why }
-        return state.selectedModel?.name ?? ""
-    }
-}
-
-private struct RoundButton: View {
-    var systemName: String
-    var enabled: Bool
-    var help: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(enabled ? Color.accentColor : Color.secondary.opacity(0.35)))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .help(help)
-    }
-}
-
-private struct ComposerIcon: View {
-    var systemName: String
-    var help: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName).font(.system(size: 14))
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .help(help)
-    }
-}
-
 private struct ActionIcon: View {
     var systemName: String
     var help: String
@@ -459,10 +368,10 @@ private struct EmptyChat: View {
     private var subtitle: String {
         let name = state.selectedModel.map(state.displayName) ?? "The model"
         switch state.server.status {
-        case .ready: return "\(name) is ready on this Mac."
+        case .ready: return "\(name) is loaded on this Mac."
         case .starting: return "\(name) is loading. You can start typing."
-        case .stopped: return "\(name) is stopped. Start it beside the Send button."
-        case .failed: return "\(name) did not start. Hover over its status for why."
+        case .stopped: return "\(name) is unloaded. Choose Load Model below."
+        case .failed: return "\(name) couldn’t load. Check the Privacy panel."
         }
     }
 }
@@ -534,33 +443,5 @@ struct MarkdownText: View {
     static func attributed(_ s: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         return (try? AttributedString(markdown: s, options: options)) ?? AttributedString(s)
-    }
-}
-
-struct SystemPromptSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State var text: String
-    var onSave: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("System prompt").font(.headline)
-            Text("Instructions the model follows for this whole chat, like a role or a style.")
-                .font(.callout).foregroundStyle(.secondary)
-            TextEditor(text: $text)
-                .font(.body)
-                .frame(minWidth: 460, minHeight: 200)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Save") {
-                    onSave(text)
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(20)
     }
 }
