@@ -1,0 +1,71 @@
+name: Publish stable release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version, for example 0.1.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stable-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Ryanv030/Hermit' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 25
+    environment: release
+    permissions:
+      contents: write
+    env:
+      HERMIT_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require a new stable version on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python3 scripts/check-version.py
+      - name: Test and build the Apple silicon disk image
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          swift test
+          python3 scripts/test_versions.py
+          ./scripts/build-app.sh
+          ./scripts/package.sh
+      - name: Verify signing tools
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o sparkle.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz
+          echo "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27  sparkle.tar.xz" | shasum -a 256 -c -
+          mkdir signing-tools
+          tar -xf sparkle.tar.xz -C signing-tools bin/sign_update
+      - name: Sign and verify both the download and the Sparkle feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          SPARKLE_BIN: ${{ runner.temp }}/signing-tools/bin
+        run: ./scripts/sign-release.sh
+      - name: Publish the tested commit and all assets together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$HERMIT_VERSION" --silent 2>/dev/null; then
+            echo "This tag already exists. Choose a new version."
+            exit 1
+          fi
+          gh release create "v$HERMIT_VERSION" --target "$GITHUB_SHA" --latest \
+            --title "Hermit $HERMIT_VERSION" --generate-notes --notes "$(cat docs/download.md)" \
+            dist/Hermit.dmg dist/SHA256SUMS dist/appcast.xml

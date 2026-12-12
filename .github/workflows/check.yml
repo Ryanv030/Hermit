@@ -1,0 +1,24 @@
+name: macOS checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run tests without a model or Tailscale
+        run: |
+          swift test
+          python3 scripts/test_versions.py
+      - name: Build and verify the app
+        run: |
+          ./scripts/build-app.sh
+          codesign --verify --deep --strict dist/Hermit.app
+          plutil -lint dist/Hermit.app/Contents/Info.plist
+          ./scripts/package.sh

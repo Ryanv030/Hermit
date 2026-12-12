@@ -1,0 +1,12 @@
+.build/
+dist/
+.DS_Store
+.swiftpm/
+.agents/
+.claude/
+*.gguf
+*.hermit
+.env
+.env.*
+*.p12
+*.key
