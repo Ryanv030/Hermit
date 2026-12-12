@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 app=dist/Hermit.app
 codesign --verify --deep --strict "$app"
-lipo -verify_arch arm64 "$app/Contents/MacOS/Hermit"
+lipo "$app/Contents/MacOS/Hermit" -verify_arch arm64
 if LC_ALL=C grep -aFq "$HOME/" "$app/Contents/MacOS/Hermit"; then
   echo "The executable includes private build paths." >&2
   exit 1
